@@ -196,10 +196,28 @@ DialogDetachedVideo::DialogDetachedVideo(agi::Context *context)
 	SetSizerAndFit(mainSizer);
 	video_box->SyncSecondarySubtitleStripVisibility();
 
-	// Ensure we can grow smaller, without these the window is locked to at least the initial size
-	ui.videoDisplay->SetMinSize(wxSize(1,1));
-	video_box->SetMinSize(wxSize(1,1));
-	SetMinSize(wxSize(1,1));
+	// Ensure that the user can shrink the dialog below its initial size.
+	//
+	// This has to wait until the window is actually shown: when
+	// SetSizerAndFit() runs before Show(), the fitting size it computes may be
+	// wrong because the wxGTK style cache is not populated yet, and wxGTK
+	// re-fits the window when it becomes visible. Dropping the minimum size
+	// before that delayed fit lets it collapse the dialog to almost nothing
+	// (the "detached video window disappeared" bug).
+	auto *detached_display = ui.videoDisplay;
+	Bind(wxEVT_SHOW, [this, detached_display](wxShowEvent &evt) {
+		// Show() dispatches this event before it fits the window, so defer one
+		// main-loop iteration.
+		if (!evt.IsShown())
+			return;
+		CallAfter([this, detached_display]() {
+			if (detached_display)
+				detached_display->SetMinSize(wxSize(1, 1));
+			if (video_box)
+				video_box->SetMinSize(wxSize(1, 1));
+			SetMinSize(wxSize(1, 1));
+		});
+	});
 
 	persist = agi::make_unique<PersistLocation>(this, "Video/Detached");
 
