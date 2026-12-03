@@ -1,3 +1,5 @@
+#!/bin/sh
+
 d=$(dirname $0)/
 if test -d data; then
 	chmod 777 data/*
