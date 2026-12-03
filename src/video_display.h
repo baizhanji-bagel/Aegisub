@@ -32,6 +32,9 @@
 /// @ingroup video main_ui
 ///
 
+#pragma once
+
+#include <libaegisub/color.h>
 #include <libaegisub/signal.h>
 
 #include "ivideo_renderer.h"
@@ -95,6 +98,21 @@ struct RenderedViewportCapture {
 	std::string error;
 };
 
+/// One frame of the colour-pick magnifier, drawn as part of the canvas
+/// overlay rather than in a separate top-level window: Wayland compositors
+/// ignore client-side window positioning, so an always-on-top popup cannot
+/// follow the pointer there. Client coordinates, like wxWindow::GetClientSize.
+struct VideoColorPickMagnifier {
+	wxPoint anchor;
+	/// (2*radius+1)^2 storage pixels in row-major order.
+	std::vector<agi::Color> grid;
+	int radius = 0;
+	/// Client pixels per storage pixel.
+	int cell = 8;
+	/// Colour badge under the grid; empty hides it.
+	std::string label;
+};
+
 class VideoDisplay final : public wxGLCanvas {
 	friend class GuiTestWxBoundary;
 	/// Signals the display is connected to
@@ -141,6 +159,9 @@ class VideoDisplay final : public wxGLCanvas {
 	/// created by BeginPointSelection, dropped by FinishPointSelection so every
 	/// exit path closes it.
 	std::unique_ptr<VideoColorZoomPreview> zoom_preview;
+	/// Magnifier data for an armed colour pick; drawn on the canvas overlay so
+	/// it follows the pointer without moving a window.
+	std::optional<VideoColorPickMagnifier> color_pick_magnifier;
 
 	/// Base viewport before attached-mode content pan/zoom is applied
 	VideoDisplayViewportLayout baseViewport;
@@ -259,6 +280,7 @@ class VideoDisplay final : public wxGLCanvas {
 	void DrawSceneCache(wxSize const& client_size, int canvas_width, int canvas_height);
 	void DrawLegacyOverlayPass(wxSize const& client_size);
 	void DrawOverlayPass(wxSize const& client_size);
+	void DrawColorPickMagnifier(wxSize const& client_size);
 	void DrawVisualGuides(VideoOverlayDrawContext &draw_context);
 	void ResetDisplayedSubtitleScene() noexcept;
 	void RefreshDisplayedSubtitleSceneSnapshot();
@@ -407,6 +429,10 @@ public:
 	std::optional<wxPoint> MapClientToStoragePixel(wxPoint client_pos) const;
 	/// Map a global screen position to the nearest raw video pixel.
 	std::optional<wxPoint> MapScreenToVideoPixel(wxPoint screen_pos) const;
+
+	/// Replace or clear the colour-pick magnifier shown on the canvas overlay.
+	/// Passing nullopt removes it (pointer outside the video, or pick ended).
+	void SetColorPickMagnifier(std::optional<VideoColorPickMagnifier> magnifier);
 
 	void SetTool(std::unique_ptr<VisualToolBase> new_tool);
 	bool GeometryLinkingEnabled() const { return geometry_linking; }

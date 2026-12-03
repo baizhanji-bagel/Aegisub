@@ -134,6 +134,9 @@ public:
 #define E(cmd) cmd; if (GLenum err = glGetError()) throw OpenGlException(#cmd, err)
 
 namespace {
+/// Client pixels between the colour-pick magnifier and the pointer.
+constexpr int kColorPickMagnifierOffset = 24;
+
 void TraceVideoGlLifecycle(char const *phase, VideoDisplay const *display, wxGLContext const *context,
 						   std::uintptr_t old_tool, std::uintptr_t new_tool, bool activated = false) noexcept try {
 	if (!aegisub::AudioTileDiagnosticsEnabled() || !agi::log::log)
@@ -1632,11 +1635,160 @@ void VideoDisplay::DrawLegacyOverlayPass(wxSize const& client_size) {
 			pass.Finish();
 		}
 	}
+
+	DrawColorPickMagnifier(client_size);
 }
 
 
 void VideoDisplay::DrawOverlayPass(wxSize const& client_size) {
 	DrawLegacyOverlayPass(client_size);
+}
+
+void VideoDisplay::SetColorPickMagnifier(std::optional<VideoColorPickMagnifier> magnifier) {
+	color_pick_magnifier = std::move(magnifier);
+	// Route through the tool-feedback throttle: pointer motion arrives faster
+	// than the video frame rate, and an unthrottled repaint per motion event
+	// interleaves vsync stalls with video presentation during playback.
+	RenderToolFeedback();
+}
+
+void VideoDisplay::DrawColorPickMagnifier(wxSize const& client_size) {
+	if (!color_pick_magnifier || color_pick_magnifier->grid.empty())
+		return;
+
+	auto const& magnifier = *color_pick_magnifier;
+	int const extent = 2 * magnifier.radius + 1;
+	if (magnifier.radius < 0 || extent <= 0 ||
+		magnifier.grid.size() < static_cast<size_t>(extent) * static_cast<size_t>(extent))
+		return;
+
+	int const client_w = client_size.GetWidth();
+	int const client_h = client_size.GetHeight();
+	if (client_w <= 0 || client_h <= 0)
+		return;
+
+	if (!visualGuideText)
+		visualGuideText = CreateTextRenderer();
+
+	VideoOverlayTextStyle style;
+	style.face = "Verdana";
+	style.colour = agi::Color(255, 255, 255);
+	style.outline = true;
+
+	int const cell = std::max(1, magnifier.cell);
+	int const grid_px = extent * cell;
+
+	// Square grid with the badge strip underneath, both as wide as the grid:
+	// a strip sized to the text would show dead black to the right of the
+	// grid. Shrink the badge font until the colour pair fits that width.
+	bool const has_label = !magnifier.label.empty();
+	int text_w = 0, text_h = 0;
+	if (has_label) {
+		for (int size = 10; size >= 7; --size) {
+			style.size = size;
+			visualGuideText->SetFont(style.face, style.size, style.bold, style.italic);
+			visualGuideText->GetExtent(magnifier.label, text_w, text_h);
+			if (text_w + 6 <= grid_px)
+				break;
+		}
+	}
+
+	int const width = grid_px;
+	int const height = grid_px + (has_label ? text_h + 6 : 0);
+
+	// Prefer the pointer's bottom-right; flip and clamp to stay on the canvas.
+	wxPoint pos = magnifier.anchor + wxPoint(kColorPickMagnifierOffset, kColorPickMagnifierOffset);
+	if (pos.x + width > client_w)
+		pos.x = magnifier.anchor.x - kColorPickMagnifierOffset - width;
+	if (pos.y + height > client_h)
+		pos.y = magnifier.anchor.y - kColorPickMagnifierOffset - height;
+	pos.x = std::clamp(pos.x, 0, std::max(0, client_w - width));
+	pos.y = std::clamp(pos.y, 0, std::max(0, client_h - height));
+
+	auto const canvas = OpenGLWindowOverlayPass::SetupCanvas(
+		client_w * scale_factor, client_h * scale_factor, client_w, client_h, 1000.0);
+	OpenGLWindowOverlayPass pass(canvas, false, maximum_clip_planes);
+
+	E(glDisable(GL_TEXTURE_2D));
+	E(glDisable(GL_BLEND));
+	E(glDisable(GL_DEPTH_TEST));
+	// Fixed-function immediate mode below requires the legacy client arrays
+	// off; a preceding tool pass may have left them enabled.
+	E(glDisableClientState(GL_VERTEX_ARRAY));
+	E(glDisableClientState(GL_COLOR_ARRAY));
+	E(glDisableClientState(GL_TEXTURE_COORD_ARRAY));
+
+	// Dark ground under everything, chiefly the badge strip, so white label
+	// text is readable over any video content. glBegin/glEnd must not run the
+	// E() probe: glGetError() is illegal between them and would itself raise
+	// GL_INVALID_OPERATION.
+	glBegin(GL_QUADS);
+	glColor4ub(0, 0, 0, 255);
+	glVertex2f(static_cast<float>(pos.x), static_cast<float>(pos.y));
+	glVertex2f(static_cast<float>(pos.x + width), static_cast<float>(pos.y));
+	glVertex2f(static_cast<float>(pos.x + width), static_cast<float>(pos.y + height));
+	glVertex2f(static_cast<float>(pos.x), static_cast<float>(pos.y + height));
+	E(glEnd());
+
+	glBegin(GL_QUADS);
+	for (int y = 0; y < extent; ++y) {
+		float const top = static_cast<float>(pos.y + y * cell);
+		float const bottom = top + static_cast<float>(cell);
+		for (int x = 0; x < extent; ++x) {
+			agi::Color const& colour = magnifier.grid[static_cast<size_t>(y) * extent + x];
+			float const left = static_cast<float>(pos.x + x * cell);
+			float const right = left + static_cast<float>(cell);
+			glColor3ub(colour.r, colour.g, colour.b);
+			glVertex2f(left, top);
+			glVertex2f(right, top);
+			glVertex2f(right, bottom);
+			glVertex2f(left, bottom);
+		}
+	}
+	E(glEnd());
+
+	// Ring the centre cell: white outside, black inside, so it reads on any
+	// content (the same emphasis the floating window used).
+	float const centre_left = static_cast<float>(pos.x + magnifier.radius * cell);
+	float const centre_top = static_cast<float>(pos.y + magnifier.radius * cell);
+	float const centre_size = static_cast<float>(cell);
+	glBegin(GL_LINE_LOOP);
+	glColor3ub(255, 255, 255);
+	glVertex2f(centre_left - 2, centre_top - 2);
+	glVertex2f(centre_left + centre_size + 2, centre_top - 2);
+	glVertex2f(centre_left + centre_size + 2, centre_top + centre_size + 2);
+	glVertex2f(centre_left - 2, centre_top + centre_size + 2);
+	E(glEnd());
+	glBegin(GL_LINE_LOOP);
+	glColor3ub(0, 0, 0);
+	glVertex2f(centre_left - 1, centre_top - 1);
+	glVertex2f(centre_left + centre_size + 1, centre_top - 1);
+	glVertex2f(centre_left + centre_size + 1, centre_top + centre_size + 1);
+	glVertex2f(centre_left - 1, centre_top + centre_size + 1);
+	E(glEnd());
+
+	// Outline the whole magnifier so its bounds are unambiguous over video.
+	// Bare glBegin: the E() probe is illegal between glBegin and glEnd.
+	glBegin(GL_LINE_LOOP);
+	glColor3ub(255, 255, 255);
+	glVertex2f(static_cast<float>(pos.x) + 0.5f, static_cast<float>(pos.y) + 0.5f);
+	glVertex2f(static_cast<float>(pos.x + width) - 0.5f, static_cast<float>(pos.y) + 0.5f);
+	glVertex2f(static_cast<float>(pos.x + width) - 0.5f, static_cast<float>(pos.y + height) - 0.5f);
+	glVertex2f(static_cast<float>(pos.x) + 0.5f, static_cast<float>(pos.y + height) - 0.5f);
+	E(glEnd());
+
+	if (has_label) {
+		visualGuideText->SetFont(style.face, style.size, style.bold, style.italic);
+		// OpenGLText takes GL alpha, while agi::Color uses ASS semantics
+		// (0 = opaque); LegacyVideoOverlayDrawContext::DrawText inverts it the
+		// same way. Passing the colour through unchanged made the badge fully
+		// transparent.
+		visualGuideText->SetColour(agi::Color(
+			style.colour.r, style.colour.g, style.colour.b, 255 - style.colour.a));
+		visualGuideText->Print(magnifier.label, pos.x + 3, pos.y + grid_px + 3);
+	}
+
+	pass.Finish();
 }
 
 void VideoDisplay::RefreshDisplayedSubtitleSceneSnapshot() {
@@ -2484,6 +2636,10 @@ void VideoDisplay::FinishPointSelection(bool cancelled, bool notify) {
 	// The magnifier must be gone before the completed callback can hand
 	// keyboard focus back to the edit box.
 	zoom_preview.reset();
+	if (color_pick_magnifier) {
+		color_pick_magnifier.reset();
+		RenderToolFeedback();
+	}
 	// Hand the canvas back to the tool: resetting to the platform default here
 	// would strand a tool that hides the pointer to draw its own crosshair.
 	RefreshCursor();
