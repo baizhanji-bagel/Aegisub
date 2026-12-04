@@ -84,6 +84,4 @@ vendor/luajit/src/luajit
 !.git/*
 !.github/*
 
-# Local-only working notes; keep them on disk but out of the repository.
-/README-bzj.md
-/docs/AGENTS.md
+docs/AGENTS.md

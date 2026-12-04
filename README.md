@@ -42,6 +42,11 @@ For a scripted MSVC build, see [build/build-win-vcpkg.ps1](build/build-win-vcpkg
 
 ### Clang, Linux
 
+```sh
+bash build/build-linux-clang.sh build
+bash build/build-linux-clang.sh test
+```
+
 [Building with Clang](docs/build-clang.md) covers prerequisites, dependency setup,
 Windows clang-cl and Linux clang scripts, tests, and WSLC containers. Start there
 rather than reusing the Windows MSVC presets on Linux.
