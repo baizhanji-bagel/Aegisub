@@ -821,8 +821,11 @@ void VideoController::HidePlaybackStartWaitNotice() {
 }
 
 void VideoController::StartPlayback(PlaybackMode mode, int range_end_ms) {
-	if (mode == PlaybackMode::ToEnd && presented_frame_n >= 0)
-		frame_n = presented_frame_n;
+	// Start from the controller's current frame. Do not adopt
+	// presented_frame_n here: a paused seek may still be in flight, so it can
+	// name the frame from before the user's jump (often the end of the
+	// previous playback). Playing from there ends immediately, which looked
+	// like Play jumping to the end of the video.
 
 	ClearInspectionStepState();
 	ClearInteractiveSeekPreviewState();
