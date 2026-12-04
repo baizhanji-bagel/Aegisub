@@ -263,10 +263,22 @@ int64_t PulseAudioPlayer::GetCurrentPosition()
 
 	// Calculation duration we have played, in microseconds
 	pa_usec_t play_cur_time;
-	pa_stream_get_time(stream, &play_cur_time);
-	pa_usec_t playtime = play_cur_time - play_start_time;
+	if (pa_stream_get_time(stream, &play_cur_time) != 0)
+		return cur_frame;
+	// pa_stream_get_time is monotonic in normal operation, but a flush or a
+	// stream restart can leave the recorded start after the current time. The
+	// subtraction is unsigned, so that would wrap to a position far past the
+	// end and drag video playback to the last frame.
+	if (play_cur_time < play_start_time)
+		return cur_frame;
+	int64_t const playtime = static_cast<int64_t>(play_cur_time - play_start_time);
+	int64_t const position = static_cast<int64_t>(start_frame)
+		+ playtime * provider->GetSampleRate() / (1000*1000);
+	// A stale clock must not move playback outside the requested range.
+	if (position < static_cast<int64_t>(start_frame) || position > static_cast<int64_t>(end_frame))
+		return cur_frame;
 
-	return start_frame + playtime * provider->GetSampleRate() / (1000*1000);
+	return position;
 }
 
 /// @brief Called by PA to notify about other context-related stuff
