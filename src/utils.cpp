@@ -118,6 +118,13 @@ void RestartAegisub() {
 #endif
 
 bool ForwardMouseWheelEvent(wxWindow *source, wxMouseEvent &evt) {
+	// Needed on Windows when "Scroll inactive windows when I hover over them" is
+	// turned off: wheel events go to the focused window rather than the window
+	// under the cursor. It breaks scrolling on other platforms -- in particular
+	// under Wayland, where the global pointer position it relies on is
+	// unreliable and can redirect a wheel over the audio box to the detached
+	// video window -- so it is only done on Windows.
+#ifdef __WXMSW__
 	wxWindow *target = wxFindWindowAtPoint(wxGetMousePosition());
 	if (!target || target == source) return true;
 
@@ -131,6 +138,11 @@ bool ForwardMouseWheelEvent(wxWindow *source, wxMouseEvent &evt) {
 	target->GetEventHandler()->ProcessEvent(evt);
 	evt.Skip(false);
 	return false;
+#else
+	(void)source;
+	(void)evt;
+	return true;
+#endif
 }
 
 bool IsVideoDpiScaled() {
