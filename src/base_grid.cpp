@@ -898,10 +898,17 @@ void BaseGrid::NotifyTextRasterPolicyChanged() {
 }
 
 void BaseGrid::OnSize(wxSizeEvent &) {
-	if (!row_borrows_ready) return;
 	auto const size = GetClientSize();
 	auto const previous = last_client_size;
 	last_client_size = size;
+
+	// The geometry must follow the client area even while the borrowed display
+	// rows are being rebuilt; only the scrollbar range needs those rows.
+	if (!row_borrows_ready) {
+		UpdateScrollbarGeometry();
+		return;
+	}
+
 	AdjustScrollbar();
 	if (previous == size)
 		return;
@@ -1493,24 +1500,45 @@ void BaseGrid::FlushQueuedSubtitleGridRowRefreshes() {
 }
 
 void BaseGrid::RefreshAfterScroll(int old_y_pos) {
-	wxRect rect = GetScrollableRect();
-	int delta_rows = yPos - old_y_pos;
-	int delta_pixels = -delta_rows * lineHeight;
-
-	if (rect.GetWidth() > 0 && rect.GetHeight() > 0 && delta_pixels > -rect.GetHeight() && delta_pixels < rect.GetHeight())
-		ScrollWindow(0, delta_pixels, &rect);
+	(void)old_y_pos;
+	// Do not scroll the window here: ScrollWindow() also moves the child
+	// scrollbar on wxGTK (observed as the scrollbar landing at y = -delta),
+	// which made it drift out of view while dragging the thumb. Repaint the
+	// scrollable area instead; the scrollbar itself is positioned by
+	// AdjustScrollbar().
+	wxRect const rect = GetScrollableRect();
+	if (rect.GetWidth() > 0 && rect.GetHeight() > 0)
+		RefreshRect(rect, false);
 	else
 		Refresh(false);
+}
+
+void BaseGrid::UpdateScrollbarGeometry() {
+	wxSize const clientSize = GetClientSize();
+
+	// Fall back to the sizer's best size: before the control is realized
+	// GetSize() can read as zero, and sizing the scrollbar from its own width
+	// would then lock it at zero.
+	int width = scrollBar->GetSize().GetWidth();
+	if (width <= 0)
+		width = scrollBar->GetBestSize().GetWidth();
+	width = std::max(1, width);
+
+	wxRect const bounds(clientSize.GetWidth() - width, 0, width, clientSize.GetHeight());
+	if (scrollBar->GetRect() != bounds)
+		scrollBar->SetSize(bounds);
 }
 
 void BaseGrid::AdjustScrollbar() {
 	perf_trace::VideoUiDurationScope trace("subtitle_grid.adjust_scrollbar");
 	wxSize clientSize = GetClientSize();
-	wxSize scrollbarSize = scrollBar->GetSize();
+	UpdateScrollbarGeometry();
 
-	wxRect const bounds(clientSize.GetWidth() - scrollbarSize.GetWidth(), 0, scrollbarSize.GetWidth(), clientSize.GetHeight());
-	if (scrollBar->GetRect() != bounds)
-		scrollBar->SetSize(bounds);
+	// The scrollbar range depends on the display rows, which the commit
+	// handlers rebuild; until they are published only the geometry above is
+	// meaningful.
+	if (!row_borrows_ready)
+		return;
 
 	if (GetDisplayRows() <= 1) {
 		yPos = 0;

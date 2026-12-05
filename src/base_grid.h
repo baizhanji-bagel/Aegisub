@@ -162,6 +162,10 @@ class BaseGrid final : public wxWindow {
 	void OnVideoProviderChanged();
 
 	void AdjustScrollbar();
+	/// Position and size the scrollbar for the current client area. Kept
+	/// separate from AdjustScrollbar so a resize can fix the geometry even
+	/// while the borrowed display rows are not available yet.
+	void UpdateScrollbarGeometry();
 	void ApplyDragSelectionPreview(int active_row, int anchor_row, bool add_base);
 	void CommitDragSelectionPreview();
 	void ClearDragSelectionPreview(bool cancel_drag = false);
