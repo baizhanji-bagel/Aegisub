@@ -3,6 +3,7 @@ name: Aegisub CI
 on:
   push:
     branches: [exp]
+    tags: ['exp-**']
     paths-ignore:
       - '.github/workflows/gha-package-cleanup.yml'
       - 'po/**'
@@ -17,7 +18,31 @@ permissions:
   packages: write
 
 jobs:
+  # Push exp and its release tag atomically so the branch sees the tag before building.
+  check-release-tag:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tagged: ${{ steps.tags.outputs.tagged }}
+    steps:
+    - name: Check for a release tag on the branch commit
+      id: tags
+      if: github.event_name == 'push' && github.ref_type == 'branch'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag_commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" \
+          --jq '.[] | select(.name | startswith("exp-")) | .commit.sha')
+        if grep -Fxq "$GITHUB_SHA" <<< "$tag_commits"; then
+          echo "The release tag builds $GITHUB_SHA."
+          echo 'tagged=true' >> "$GITHUB_OUTPUT"
+        fi
+
   build-win:
+    needs: check-release-tag
+    if: needs.check-release-tag.outputs.tagged != 'true'
     runs-on: windows-2025-vs2026
     env:
       NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
@@ -136,3 +161,35 @@ jobs:
       shell: pwsh
       run: |
         throw 'Tests failed.'
+
+  prerelease:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    needs: build-win
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+    - name: Download portable build and latest translations
+      run: |
+        gh run download "$GITHUB_RUN_ID" --name aegisub-win-x64-portable.zip
+        # The portable ZIP includes locales from the legacy runtime bundle.
+        7z x aegisub-portable.zip -oportable '-x!locale'
+
+        run_id=$(gh run list --workflow aegisub-translations.yml --branch exp --status success \
+          --limit 1000 --json event,databaseId \
+          --jq 'first(.[] | select(.event == "push" or .event == "workflow_dispatch")).databaseId // error("No successful translations build on exp")')
+        gh run download "$run_id" --name aegisub-translations.zip --dir portable/locale
+
+    - name: Package and publish pre-release
+      working-directory: portable
+      run: |
+        test -s Aegisub.exe
+        ls locale/*/LC_MESSAGES/aegisub.mo
+        archive=../aegisub-win-x64-portable.7z
+        7z a "$archive" .
+        gh release create "$GITHUB_REF_NAME" "$archive" \
+          --verify-tag --prerelease --title "$GITHUB_REF_NAME" --generate-notes

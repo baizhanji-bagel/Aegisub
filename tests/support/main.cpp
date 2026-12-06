@@ -12,7 +12,7 @@
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-#include <gtest/gtest.h>
+#include "main.h"
 
 #include <libaegisub/dispatch.h>
 #include <libaegisub/fs.h>
@@ -20,16 +20,17 @@
 #include <libaegisub/make_unique.h>
 
 #include <boost/locale/generator.hpp>
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
 namespace {
 std::mutex main_queue_mutex;
 std::deque<agi::dispatch::Thunk> main_queue;
-std::thread::id main_thread_id;
 
 std::size_t FlushMainQueue() {
 	std::size_t executed = 0;
@@ -50,16 +51,39 @@ std::size_t FlushMainQueue() {
 }
 }
 
-int main(int argc, char **argv) {
-	main_thread_id = std::this_thread::get_id();
+void InitTestDispatch() {
 	agi::dispatch::Init([](agi::dispatch::Thunk f) {
-		std::lock_guard<std::mutex> lock(main_queue_mutex);
+		std::scoped_lock lock(main_queue_mutex);
 		main_queue.emplace_back(std::move(f));
-	}, [] {
-		return std::this_thread::get_id() == main_thread_id;
-	}, [] {
-		return FlushMainQueue();
+	}, [main_thread = std::this_thread::get_id()] {
+		return std::this_thread::get_id() == main_thread;
+	}, FlushMainQueue);
+}
+
+void TestWithCustomDispatch::TearDown() {
+	EXPECT_NO_THROW(agi::dispatch::RunMainJobsForTests());
+	InitTestDispatch();
+}
+
+void TestWithCustomDispatch::TearDownTestSuite() {
+	EXPECT_TRUE(agi::dispatch::IsMainThread());
+	auto const main_thread = std::this_thread::get_id();
+	auto calls = std::make_shared<std::atomic<int>>(0);
+	agi::dispatch::Background().Sync([main_thread, calls] {
+		EXPECT_FALSE(agi::dispatch::IsMainThread());
+		agi::dispatch::Main().Async([main_thread, calls] {
+			EXPECT_EQ(main_thread, std::this_thread::get_id());
+			++*calls;
+		});
 	});
+	EXPECT_EQ(0, calls->load());
+	EXPECT_GT(agi::dispatch::RunMainJobsForTests(), 0U);
+	EXPECT_EQ(1, calls->load());
+	EXPECT_EQ(0U, agi::dispatch::RunMainJobsForTests());
+}
+
+int main(int argc, char **argv) {
+	InitTestDispatch();
 	std::locale::global(boost::locale::generator().generate(""));
 
 	int retval;
